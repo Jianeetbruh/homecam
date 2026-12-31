@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="HomeCam">
+<title>HomeCam</title>
+<style>
+  body { margin: 0; padding: 0; background: #000; color: #eee; font-family: Helvetica, Arial, sans-serif; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .bar { overflow: hidden; background: #111; }
+  .bar div { float: left; box-sizing: border-box; height: 40px; line-height: 40px; text-align: center; font-size: 14px; border-right: 1px solid #000; background: #2a2a2a; cursor: pointer; }
+  .tabs div { width: 33.33%; }
+  .modes { margin-top: 1px; }
+  .modes div { width: 33.33%; height: 34px; line-height: 34px; font-size: 13px; }
+  .bar div.on { background: #1f7a4d; }
+  .cam { display: none; }
+  .head { padding: 3px 8px; font-size: 12px; line-height: 16px; background: #181818; }
+  .dot { float: right; color: #e66; }
+  .dot.live { color: #5d5; }
+  .frame { text-align: center; min-height: 90px; }
+  .frame img { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+  .msg { padding: 36px 8px; color: #777; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="bar tabs">
+  <div id="t-cam1">Cam 1</div><div id="t-cam2">Cam 2</div><div id="t-both">Both</div>
+</div>
+<div class="bar modes">
+  <div id="m-mjpeg">Stream</div><div id="m-snap">Snapshot</div><div id="rate">3 FPS</div>
+</div>
+
+<div class="cam" id="box-cam1">
+  <div class="head"><span class="dot" id="dot-cam1">offline</span><span id="name-cam1">cam1</span></div>
+  <div class="frame" id="frame-cam1"></div>
+</div>
+<div class="cam" id="box-cam2">
+  <div class="head"><span class="dot" id="dot-cam2">offline</span><span id="name-cam2">cam2</span></div>
+  <div class="frame" id="frame-cam2"></div>
+</div>
+
+<script>
+/* ES5 only (iOS 9 Safari): no const/let, arrows, fetch or template strings. */
+(function () {
+  var IDS = ['cam1', 'cam2'];
+  var RATES = [1, 2, 3, 5, 8];
+  var view = load('view') || 'cam1';
+  var mode = load('mode') || 'mjpeg';
+  var fps = parseInt(load('fps'), 10) || 3;
+  var live = { cam1: false, cam2: false };
+  var players = { cam1: null, cam2: null };
+
+  function el(id) { return document.getElementById(id); }
+  /* localStorage throws in iOS 9 private browsing. */
+  function load(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
+  function save(k, v) { try { window.localStorage.setItem(k, v); } catch (e) {} }
+
+  function visible(id) { return view === 'both' || view === id; }
+
+  function message(id, text) {
+    var box = el('frame-' + id);
+    var d = document.createElement('div');
+    d.className = 'msg';
+    d.appendChild(document.createTextNode(text));
+    box.innerHTML = '';
+    box.appendChild(d);
+  }
+
+  function sizeImage(img) {
+    /* Stacked: cap the height so both fit on the 3.5 inch screen. */
+    var h = window.innerHeight - 76;
+    img.style.maxHeight = (view === 'both' ? Math.max(120, Math.floor(h / 2) - 22) : Math.max(180, h - 22)) + 'px';
+    img.style.width = 'auto';
+  }
+
+  function stop(id) {
+    var p = players[id];
+    if (!p) return;
+    p.dead = true;
+    clearTimeout(p.timer);
+    if (p.img) {
+      p.img.onload = null;
+      p.img.onerror = null;
+      p.img.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACw='; /* drops the connection */
+    }
+    players[id] = null;
+  }
+
+  function startStream(id, p) {
+    var img = document.createElement('img');
+    p.img = img;
+    sizeImage(img);
+    img.onerror = function () { restartLater(id, p); };
+    img.src = '/stream/' + id + '?t=' + new Date().getTime();
+    el('frame-' + id).innerHTML = '';
+    el('frame-' + id).appendChild(img);
+  }
+
+  function restartLater(id, p) {
+    if (p.dead) return;
+    p.timer = setTimeout(function () {
+      if (p.dead) return;
+      stop(id);
+      start(id);
+    }, 3000);
+  }
+
+  /* One request at a time: the next starts only after this one finishes. */
+  function snapshot(id, p) {
+    if (p.dead) return;
+    var began = new Date().getTime();
+    var next = new Image();
+    var done = false;
+    var guard = setTimeout(function () { finish(false); }, 8000);
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      next.onload = null;
+      next.onerror = null;
+      if (p.dead) return;
+      if (ok) {
+        sizeImage(next);
+        var box = el('frame-' + id);
+        box.innerHTML = '';
+        box.appendChild(next);
+        p.img = next;
+      }
+      var wait = ok ? Math.max(0, 1000 / fps - (new Date().getTime() - began)) : 2000;
+      p.timer = setTimeout(function () { snapshot(id, p); }, wait);
+    }
+    next.onload = function () { finish(true); };
+    next.onerror = function () { finish(false); };
+    next.src = '/snap/' + id + '.jpg?t=' + began;
+  }
+
+  function start(id) {
+    stop(id);
+    if (!visible(id)) { el('frame-' + id).innerHTML = ''; return; }
+    if (!live[id]) { message(id, 'Waiting for camera...'); return; }
+    var p = { dead: false, timer: null, img: null };
+    players[id] = p;
+    if (mode === 'mjpeg') {
+      startStream(id, p);
+    } else {
+      message(id, 'Loading...');
+      snapshot(id, p);
+    }
+  }
+
+  function render() {
+    var i, id;
+    var tabs = ['cam1', 'cam2', 'both'];
+    for (i = 0; i < tabs.length; i++) el('t-' + tabs[i]).className = view === tabs[i] ? 'on' : '';
+    el('m-mjpeg').className = mode === 'mjpeg' ? 'on' : '';
+    el('m-snap').className = mode === 'snap' ? 'on' : '';
+    el('rate').innerHTML = mode === 'snap' ? fps + ' FPS' : '-';
+    for (i = 0; i < IDS.length; i++) {
+      id = IDS[i];
+      el('box-' + id).style.display = visible(id) ? 'block' : 'none';
+      start(id);
+    }
+  }
+
+  function tap(id, fn) { el(id).onclick = fn; }
+  tap('t-cam1', function () { view = 'cam1'; save('view', view); render(); });
+  tap('t-cam2', function () { view = 'cam2'; save('view', view); render(); });
+  tap('t-both', function () { view = 'both'; save('view', view); render(); });
+  tap('m-mjpeg', function () { mode = 'mjpeg'; save('mode', mode); render(); });
+  tap('m-snap', function () { mode = 'snap'; save('mode', mode); render(); });
+  tap('rate', function () {
+    if (mode !== 'snap') return;
+    var i = 0;
+    while (i < RATES.length && RATES[i] <= fps) i++;
+    fps = RATES[i % RATES.length];
+    save('fps', fps);
+    render();
+  });
+
+  function setOnline(id, on, text) {
+    var dot = el('dot-' + id);
+    dot.className = on ? 'dot live' : 'dot';
+    dot.innerHTML = text;
+    if (on !== live[id]) {
+      live[id] = on;
+      start(id);
+    }
+  }
+
+  function poll() {
+    var xhr = new XMLHttpRequest();
+    var again = function () { setTimeout(poll, 5000); };
+    xhr.open('GET', '/api/status?t=' + new Date().getTime(), true);
+    xhr.timeout = 4000;
+    xhr.onreadystatechange = function () {
+      var i, id, c, data;
+      if (xhr.readyState !== 4) return;
+      /* PIN changed or cookie expired: reload to show the PIN form. */
+      if (xhr.status === 401) { window.location.reload(); return; }
+      try { data = xhr.status === 200 ? JSON.parse(xhr.responseText) : null; } catch (e) { data = null; }
+      for (i = 0; i < IDS.length; i++) {
+        id = IDS[i];
+        if (!data) { setOnline(id, false, 'no server'); continue; }
+        c = data.cameras[id];
+        el('name-' + id).innerHTML = '';
+        el('name-' + id).appendChild(document.createTextNode(c.label));
+        setOnline(id, c.hasVideo, c.hasVideo ? 'online' : (c.online ? 'no video' : 'offline'));
+      }
+      again();
+    };
+    xhr.send();
+  }
+
+  /* Coming back from the lock screen, old streams are usually dead. */
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) render();
+  }, false);
+  window.addEventListener('orientationchange', function () { setTimeout(render, 500); }, false);
+
+  render();
+  poll();
+}());
+</script>
+</body>
+</html>

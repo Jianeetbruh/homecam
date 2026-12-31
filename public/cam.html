@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HomeCam - Camera</title>
+<style>
+  body { margin: 0; padding: 10px; background: #101418; color: #e8edf2; font-family: Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 520px; margin: 0 auto; }
+  video { display: block; width: 100%; max-height: 50vh; background: #000; border-radius: 8px; }
+  label { display: block; margin: 8px 0; font-size: 13px; color: #92a0ad; }
+  select, input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 10px; font-size: 16px; background: #1d252d; color: #e8edf2; border: 0; border-radius: 6px; }
+  button { display: inline-block; box-sizing: border-box; width: 49%; margin: 3px 0; padding: 13px 4px; font-size: 15px; background: #2a3540; color: #e8edf2; border: 0; border-radius: 6px; }
+  button.wide { width: 100%; background: #1f7a4d; }
+  button.on { background: #8a2f2f; }
+  button:disabled { opacity: .4; }
+  .row { overflow: hidden; }
+  .row label { float: left; width: 49%; }
+  .row label + label { float: right; }
+  #status { padding: 8px 0; font-size: 14px; }
+  #blackout { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #000; z-index: 10; color: #222; text-align: center; padding-top: 45vh; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="status">Not started</div>
+  <video id="preview" autoplay playsinline muted></video>
+
+  <div class="row">
+    <label>Camera ID<select id="camId"><option value="cam1">cam1</option><option value="cam2">cam2</option></select></label>
+    <label>Label<input id="label" maxlength="40" placeholder="Living Room"></label>
+  </div>
+  <button id="start" class="wide">Start Camera</button>
+
+  <button id="flip" disabled>Switch camera</button>
+  <button id="mic" disabled>Mute mic</button>
+  <button id="torch" disabled>Flashlight</button>
+  <button id="dim">Blackout screen</button>
+
+  <div class="row">
+    <label>iPhone 4S frame rate<select id="fps"><option value="2">2 FPS</option><option value="5" selected>5 FPS</option><option value="8">8 FPS</option></select></label>
+    <label>iPhone 4S resolution<select id="res"><option value="320x240">320x240</option><option value="480x320" selected>480x320</option><option value="640x480">640x480</option></select></label>
+  </div>
+</div>
+<div id="blackout">Streaming. Double-tap to wake.</div>
+<canvas id="canvas" style="display:none"></canvas>
+<div id="speakers"></div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const preview = $('preview');
+  const canvas = $('canvas');
+  const ctx = canvas.getContext('2d');
+  const peers = new Map();   // viewerId -> { pc, audio, pending, sid }
+
+  let stream = null;
+  let ws = null;
+  let iceServers = [];
+  let facing = 'environment';
+  let micOn = true;
+  let torchOn = false;
+  let running = false;
+  let replaced = false;
+  let frameTimer = null;
+  let encoding = false;
+  let wakeLock = null;
+  let sidCounter = 0;
+
+  // ----- saved settings -----
+  const params = new URLSearchParams(location.search);
+  const load = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } };
+  $('camId').value = params.get('id') === 'cam2' ? 'cam2' : 'cam1';
+  const loadLabel = () => { $('label').value = load('label-' + $('camId').value) || ''; };
+  loadLabel();
+  if (load('fps')) $('fps').value = load('fps');
+  if (load('res')) $('res').value = load('res');
+
+  function status(text) { $('status').textContent = text; }
+
+  function updateStatus() {
+    if (!running || replaced) return;
+    const online = ws && ws.readyState === 1;
+    status((online ? 'LIVE as ' + $('camId').value : 'Connecting to server...') +
+      ' | viewers: ' + peers.size);
+  }
+
+  // ----- media -----
+  const videoConstraints = () => ({
+    facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20 }
+  });
+
+  async function startCamera() {
+    if (!window.isSecureContext || !navigator.mediaDevices) {
+      status('Camera blocked: open this page with https:// (port 3443).');
+      return;
+    }
+    $('start').disabled = true;
+    try {
+      const config = await (await fetch('/api/config')).json();
+      iceServers = config.iceServers;
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints(),
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    } catch (e) {
+      $('start').disabled = false;
+      status('Could not start: ' + e.name + ' - ' + e.message);
+      return;
+    }
+    preview.srcObject = stream;
+    preview.play().catch(() => {});
+    running = true;
+    replaced = false;
+    $('start').textContent = 'Camera running';
+    $('camId').disabled = true;
+    $('label').disabled = true;
+    $('flip').disabled = false;
+    $('mic').disabled = false;
+    save('label-' + $('camId').value, $('label').value);
+    checkTorch();
+    keepAwake();
+    connect();
+    startFrames();
+  }
+
+  async function flipCamera() {
+    $('flip').disabled = true;
+    const previous = facing;
+    facing = facing === 'environment' ? 'user' : 'environment';
+    // Many Android phones cannot open both cameras, so release the old one first.
+    stream.getVideoTracks().forEach((t) => { t.stop(); stream.removeTrack(t); });
+    let fresh;
+    try {
+      fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() });
+    } catch (e) {
+      facing = previous;
+      fresh = await navigator.mediaDevices.getUserMedia({ video: videoConstraints() }).catch(() => null);
+    }
+    if (fresh) {
+      const track = fresh.getVideoTracks()[0];
+      stream.addTrack(track);
+      preview.srcObject = stream;
+      peers.forEach((p) => {
+        p.pc.getTransceivers().forEach((t) => {
+          if (t.receiver.track.kind === 'video') t.sender.replaceTrack(track);
+        });
+      });
+    } else {
+      status('Camera could not be reopened. Reload the page.');
+    }
+    torchOn = false;
+    checkTorch();
+    $('flip').disabled = false;
+  }
+
+  function checkTorch() {
+    const track = stream.getVideoTracks()[0];
+    // Capabilities can appear a moment after the camera opens.
+    setTimeout(() => {
+      const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+      $('torch').disabled = !caps.torch;
+      $('torch').className = '';
+    }, 700);
+  }
+
+  async function toggleTorch() {
+    const track = stream.getVideoTracks()[0];
+    try {
+      await track.applyConstraints({ advanced: [{ torch: !torchOn }] });
+      torchOn = !torchOn;
+      $('torch').className = torchOn ? 'on' : '';
+    } catch (e) {
+      status('Flashlight not available: ' + e.message);
+    }
+  }
+
+  function toggleMic() {
+    micOn = !micOn;
+    stream.getAudioTracks().forEach((t) => { t.enabled = micOn; });
+    $('mic').textContent = micOn ? 'Mute mic' : 'Unmute mic';
+    $('mic').className = micOn ? '' : 'on';
+  }
+
+  // ----- path B: JPEG frames for the iPhone 4S -----
+  function sendFrame() {
+    if (encoding || !ws || ws.readyState !== 1 || !preview.videoWidth) return;
+    if (ws.bufferedAmount > 256 * 1024) return;   // slow Wi-Fi: drop, do not queue
+    const max = $('res').value.split('x').map(Number);
+    // Fit inside the chosen box, keeping the aspect ratio (portrait or landscape).
+    const long = Math.max(preview.videoWidth, preview.videoHeight);
+    const short = Math.min(preview.videoWidth, preview.videoHeight);
+    const scale = Math.min(1, max[0] / long, max[1] / short);
+    canvas.width = Math.round(preview.videoWidth * scale);
+    canvas.height = Math.round(preview.videoHeight * scale);
+    ctx.drawImage(preview, 0, 0, canvas.width, canvas.height);
+    encoding = true;
+    canvas.toBlob((blob) => {
+      encoding = false;
+      if (blob && ws && ws.readyState === 1) ws.send(blob);
+    }, 'image/jpeg', 0.5);
+  }
+
+  function startFrames() {
+    clearInterval(frameTimer);
+    frameTimer = setInterval(sendFrame, 1000 / Number($('fps').value));
+  }
+
+  // ----- path A: WebRTC -----
+  function send(msg) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+  }
+
+  function dropPeer(viewerId) {
+    const p = peers.get(viewerId);
+    if (!p) return;
+    p.pc.close();
+    p.audio.srcObject = null;
+    p.audio.remove();
+    peers.delete(viewerId);
+    updateStatus();
+  }
+
+  async function addPeer(viewerId) {
+    dropPeer(viewerId);
+    const pc = new RTCPeerConnection({ iceServers });
+    const audio = document.createElement('audio');
+    audio.autoplay = true;
+    $('speakers').appendChild(audio);
+    const peer = { pc, audio, pending: [], sid: Date.now() + '-' + (++sidCounter) };
+    peers.set(viewerId, peer);
+
+    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    pc.onicecandidate = (e) => {
+      if (e.candidate) send({ type: 'signal', to: viewerId, data: { sid: peer.sid, candidate: e.candidate } });
+    };
+    pc.ontrack = (e) => {
+      if (e.track.kind !== 'audio') return;
+      audio.srcObject = new MediaStream([e.track]);   // the viewer's voice
+      audio.play().catch(() => status('Tap the screen once to enable the speaker.'));
+    };
+    updateStatus();
+
+    await pc.setLocalDescription(await pc.createOffer());
+    send({ type: 'signal', to: viewerId, data: { sid: peer.sid, sdp: pc.localDescription } });
+  }
+
+  async function onSignal(viewerId, data) {
+    const peer = peers.get(viewerId);
+    if (!peer || !data || data.sid !== peer.sid) return;   // stale session
+    if (data.sdp) {
+      await peer.pc.setRemoteDescription(data.sdp);
+      for (const c of peer.pending.splice(0)) await peer.pc.addIceCandidate(c).catch(() => {});
+    } else if (data.candidate) {
+      if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(data.candidate).catch(() => {});
+      else peer.pending.push(data.candidate);
+    }
+  }
+
+  function connect() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.onopen = () => {
+      send({ type: 'register', role: 'camera', camId: $('camId').value, label: $('label').value || $('camId').value });
+      updateStatus();
+    };
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'viewer-join') addPeer(msg.viewerId).catch((err) => console.error(err));
+      else if (msg.type === 'viewer-leave') dropPeer(msg.viewerId);
+      else if (msg.type === 'signal') onSignal(msg.from, msg.data).catch((err) => console.error(err));
+      else if (msg.type === 'replaced') {
+        replaced = true;
+        clearInterval(frameTimer);
+        status('Another phone took over ' + $('camId').value + '. Reload to take it back.');
+      }
+    };
+    ws.onclose = () => {
+      Array.from(peers.keys()).forEach(dropPeer);
+      if (replaced) return;
+      updateStatus();
+      setTimeout(connect, 2000);
+    };
+  }
+
+  // ----- screen -----
+  async function keepAwake() {
+    if (!navigator.wakeLock) return;   // then set a long screen timeout in Android settings
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { wakeLock = null; }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && running) {
+      keepAwake();
+      preview.play().catch(() => {});
+    }
+  });
+  document.addEventListener('click', () => {
+    peers.forEach((p) => { if (p.audio.srcObject && p.audio.paused) p.audio.play().catch(() => {}); });
+  });
+
+  let lastTap = 0;
+  $('blackout').addEventListener('click', () => {
+    if (Date.now() - lastTap < 400) $('blackout').style.display = 'none';
+    lastTap = Date.now();
+  });
+  $('dim').onclick = () => { $('blackout').style.display = 'block'; };
+  $('start').onclick = startCamera;
+  $('flip').onclick = () => flipCamera().catch((e) => status(e.message));
+  $('torch').onclick = toggleTorch;
+  $('mic').onclick = toggleMic;
+  $('camId').onchange = loadLabel;
+  $('fps').onchange = () => { save('fps', $('fps').value); if (running && !replaced) startFrames(); };
+  $('res').onchange = () => { save('res', $('res').value); };
+}());
+</script>
+</body>
+</html>

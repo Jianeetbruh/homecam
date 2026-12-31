@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HomeCam - Viewer</title>
+<style>
+  body { margin: 0; padding: 10px; background: #101418; color: #e8edf2; font-family: Helvetica, Arial, sans-serif; }
+  #status { font-size: 13px; color: #92a0ad; margin-bottom: 8px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 10px; }
+  .cam { flex: 1 1 340px; background: #1d252d; border-radius: 8px; padding: 8px; }
+  .title { margin-bottom: 6px; font-size: 15px; }
+  .title span { float: right; font-size: 13px; color: #92a0ad; }
+  video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 6px; }
+  .buttons { display: flex; gap: 6px; margin-top: 8px; }
+  button { flex: 1; padding: 14px 4px; font-size: 14px; background: #2a3540; color: #e8edf2; border: 0; border-radius: 6px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  button.ptt { touch-action: none; }
+  button.on { background: #1f7a4d; }
+  button.talking { background: #8a2f2f; }
+  button:disabled { opacity: .4; }
+</style>
+</head>
+<body>
+<div id="status">Connecting...</div>
+<div class="grid" id="grid"></div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const cams = {};
+  let ws = null;
+  let iceServers = [];
+  let micTrack = null;
+  let micRequest = null;
+
+  const status = (text) => { $('status').textContent = text; };
+
+  function send(msg) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+  }
+
+  // ----- one tile per camera -----
+  function buildTile(camId) {
+    const el = document.createElement('div');
+    el.className = 'cam';
+    el.id = camId;
+    el.innerHTML =
+      '<div class="title"><b></b><span>offline</span></div>' +
+      '<video autoplay playsinline muted></video>' +
+      '<div class="buttons">' +
+      '<button class="sound" disabled>Sound off</button>' +
+      '<button class="ptt" disabled>Hold to talk</button>' +
+      '<button class="open" disabled>Open mic off</button></div>';
+    $('grid').appendChild(el);
+
+    const cam = cams[camId] = {
+      id: camId, pc: null, sid: null, pending: [], held: false, open: false,
+      title: el.querySelector('b'), state: el.querySelector('span'), video: el.querySelector('video'),
+      sound: el.querySelector('.sound'), ptt: el.querySelector('.ptt'), openBtn: el.querySelector('.open'),
+      retry: null, queue: Promise.resolve()
+    };
+    cam.title.textContent = camId;
+
+    cam.sound.onclick = () => {
+      cam.video.muted = !cam.video.muted;
+      cam.video.play().catch(() => {});
+      renderButtons(cam);
+    };
+    const press = (e) => {
+      e.preventDefault();
+      if (cam.ptt.setPointerCapture && e.pointerId !== undefined) cam.ptt.setPointerCapture(e.pointerId);
+      cam.held = true;
+      applyMic(cam);
+    };
+    const release = () => {
+      if (!cam.held) return;
+      cam.held = false;
+      applyMic(cam);
+    };
+    cam.ptt.addEventListener('pointerdown', press);
+    cam.ptt.addEventListener('pointerup', release);
+    cam.ptt.addEventListener('pointercancel', release);
+    cam.ptt.addEventListener('lostpointercapture', release);
+    cam.ptt.addEventListener('contextmenu', (e) => e.preventDefault());
+    cam.openBtn.onclick = () => { cam.open = !cam.open; applyMic(cam); };
+  }
+
+  function renderButtons(cam) {
+    cam.sound.textContent = cam.video.muted ? 'Sound off' : 'Sound on';
+    cam.sound.className = 'sound' + (cam.video.muted ? '' : ' on');
+    cam.openBtn.textContent = cam.open ? 'Open mic ON' : 'Open mic off';
+    cam.openBtn.className = 'open' + (cam.open ? ' talking' : '');
+    cam.ptt.textContent = cam.held ? 'Talking...' : 'Hold to talk';
+    cam.ptt.className = 'ptt' + (cam.held ? ' talking' : '');
+  }
+
+  // ----- microphone -----
+  function getMic() {
+    if (micTrack && micTrack.readyState === 'live') return Promise.resolve(micTrack);
+    if (micRequest) return micRequest;
+    if (!window.isSecureContext || !navigator.mediaDevices) {
+      return Promise.reject(new Error('open this page with https:// to use the mic'));
+    }
+    micRequest = navigator.mediaDevices
+      .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      .then((s) => { micTrack = s.getAudioTracks()[0]; micRequest = null; return micTrack; },
+            (e) => { micRequest = null; throw e; });
+    return micRequest;
+  }
+
+  function audioSender(pc) {
+    const t = pc.getTransceivers().find((x) => x.receiver.track.kind === 'audio');
+    return t ? t.sender : null;
+  }
+
+  // Attach the mic to this camera only while talking; no renegotiation needed.
+  async function applyMic(cam) {
+    renderButtons(cam);
+    try {
+      if (cam.held || cam.open) await getMic();
+      const sender = cam.pc && audioSender(cam.pc);
+      // Read the state again: the button may have been released while waiting.
+      if (sender) await sender.replaceTrack(cam.held || cam.open ? micTrack : null);
+    } catch (e) {
+      cam.held = false;
+      cam.open = false;
+      renderButtons(cam);
+      status('Microphone unavailable: ' + e.message);
+    }
+  }
+
+  // ----- WebRTC -----
+  function closePeer(cam) {
+    clearTimeout(cam.retry);
+    if (cam.pc) cam.pc.close();
+    cam.pc = null;
+    cam.sid = null;
+    cam.pending = [];
+  }
+
+  function setOffline(cam) {
+    closePeer(cam);
+    cam.video.srcObject = null;
+    cam.state.textContent = 'offline';
+    cam.held = false;
+    cam.open = false;
+    cam.sound.disabled = cam.ptt.disabled = cam.openBtn.disabled = true;
+    renderButtons(cam);
+  }
+
+  async function acceptOffer(cam, data) {
+    closePeer(cam);
+    const pc = new RTCPeerConnection({ iceServers });
+    cam.pc = pc;
+    cam.sid = data.sid;
+    const remote = new MediaStream();
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate) send({ type: 'signal', camId: cam.id, data: { sid: data.sid, candidate: e.candidate } });
+    };
+    pc.ontrack = (e) => {
+      remote.addTrack(e.track);
+      if (cam.video.srcObject !== remote) cam.video.srcObject = remote;
+      cam.video.play().catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (cam.pc !== pc) return;
+      cam.state.textContent = pc.connectionState;
+      clearTimeout(cam.retry);
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        cam.retry = setTimeout(() => send({ type: 'restart', camId: cam.id }), 4000);
+      }
+    };
+
+    await pc.setRemoteDescription(data.sdp);
+    // Reserve the return audio path now so talking later is instant.
+    pc.getTransceivers().forEach((t) => {
+      if (t.receiver.track.kind === 'audio') t.direction = 'sendrecv';
+    });
+    await pc.setLocalDescription(await pc.createAnswer());
+    send({ type: 'signal', camId: cam.id, data: { sid: data.sid, sdp: pc.localDescription } });
+    for (const c of cam.pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+
+    cam.sound.disabled = cam.ptt.disabled = cam.openBtn.disabled = false;
+    applyMic(cam);
+  }
+
+  async function onSignal(cam, data) {
+    if (data.sdp) {
+      await acceptOffer(cam, data);
+    } else if (data.candidate && data.sid === cam.sid) {
+      if (cam.pc.remoteDescription) await cam.pc.addIceCandidate(data.candidate).catch(() => {});
+      else cam.pending.push(data.candidate);
+    }
+  }
+
+  function connect() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.onopen = () => {
+      status(window.isSecureContext ? 'Connected' : 'Connected. Talking needs the https:// address.');
+      send({ type: 'register', role: 'viewer' });
+    };
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      const cam = cams[msg.camId];
+      if (!cam) return;
+      if (msg.type === 'camera-online') {
+        cam.title.textContent = msg.label + ' (' + cam.id + ')';
+        cam.state.textContent = 'connecting';
+      } else if (msg.type === 'camera-offline') {
+        setOffline(cam);
+      } else if (msg.type === 'signal') {
+        // Handle messages strictly in order so candidates never overtake the offer.
+        cam.queue = cam.queue.then(() => onSignal(cam, msg.data)).catch((err) => console.error(err));
+      }
+    };
+    ws.onclose = () => {
+      Object.values(cams).forEach(setOffline);
+      status('Server connection lost. Retrying...');
+      setTimeout(connect, 2000);
+    };
+  }
+
+  buildTile('cam1');
+  buildTile('cam2');
+  fetch('/api/config').then((r) => r.json()).then((c) => { iceServers = c.iceServers; }).catch(() => {}).then(connect);
+}());
+</script>
+</body>
+</html>

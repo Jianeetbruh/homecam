@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HomeCam</title>
+<style>
+  body { margin: 0; padding: 20px 14px; background: #101418; color: #e8edf2; font-family: Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 420px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  a { display: block; margin-bottom: 10px; padding: 16px; background: #1d252d; color: #e8edf2; text-decoration: none; border-radius: 8px; }
+  a span { display: block; margin-top: 4px; font-size: 13px; color: #92a0ad; }
+  #warn { display: none; padding: 10px; background: #4a3710; border-radius: 8px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>HomeCam</h1>
+  <p id="warn"></p>
+  <a id="c1" href="/cam?id=cam1">Camera 1<span>Android phone sending video</span></a>
+  <a id="c2" href="/cam?id=cam2">Camera 2<span>Second Android phone</span></a>
+  <a id="v" href="/view">Modern viewer<span>Live video and two-way audio</span></a>
+  <a href="/legacy">iPhone 4S viewer<span>Video only, works on iOS 9</span></a>
+</div>
+<script>
+// ES5 only: this page is also opened on the iPhone 4S.
+(function () {
+  if (location.protocol !== 'http:') return;
+  var host = location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1') return;
+  var xhr = new XMLHttpRequest();
+  xhr.open('GET', '/api/config');
+  xhr.onload = function () {
+    if (xhr.status !== 200) return;
+    var base = 'https://' + host + ':' + JSON.parse(xhr.responseText).httpsPort;
+    // Old iOS cannot use these pages anyway, so only modern devices follow the links.
+    document.getElementById('c1').href = base + '/cam?id=cam1';
+    document.getElementById('c2').href = base + '/cam?id=cam2';
+    document.getElementById('v').href = base + '/view';
+    var warn = document.getElementById('warn');
+    warn.style.display = 'block';
+    warn.innerHTML = 'Camera and viewer links open over HTTPS. Accept the certificate warning once (Advanced, then Proceed).';
+  };
+  xhr.send();
+}());
+</script>
+</body>
+</html>
