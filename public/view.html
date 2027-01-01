@@ -11,7 +11,7 @@
   .cam { flex: 1 1 340px; background: #1d252d; border-radius: 8px; padding: 8px; }
   .title { margin-bottom: 6px; font-size: 15px; }
   .title span { float: right; font-size: 13px; color: #92a0ad; }
-  video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 6px; }
+  video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 6px; transform-origin: center center; }
   .buttons { display: flex; gap: 6px; margin-top: 8px; }
   button { flex: 1; padding: 14px 4px; font-size: 14px; background: #2a3540; color: #e8edf2; border: 0; border-radius: 6px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   button.ptt { touch-action: none; }
@@ -23,7 +23,7 @@
 <body>
 <div id="status">Connecting...</div>
 <div class="grid" id="grid"></div>
-<button id="backBtn" style="display:none;position:fixed;top:10px;left:10px;z-index:9999;padding:10px 14px;font-size:14px;background:#1d252d;color:#e8edf2;border:0;border-radius:6px;">Back to all cameras</button>
+<button id="backBtn" style="display:none;position:fixed;top:10px;left:10px;z-index:9999;padding:10px 14px;font-size:14px;background:#1d252d;color:#e8edf2;border:0;border-radius:6px;">← Back to all cameras</button>
 
 <script>
 (function () {
@@ -100,7 +100,7 @@
     };
     cam.snap.onclick = () => captureSnapshot(cam.id);
     const flipModes = ['normal', 'mirror', 'upside down', 'mirror+upside down', 'rotate 90', 'rotate 270'];
-    const flipTransforms = ['', 'scaleX(-1)', 'scaleY(-1)', 'rotate(180deg)', 'rotate(90deg)', 'rotate(270deg)'];
+    const flipTransforms = ['', 'scaleX(-1)', 'scaleY(-1)', 'rotate(180deg)', 'rotate(90deg) scale(0.75)', 'rotate(270deg) scale(0.75)'];
     function applyFlip() {
       cam.video.style.transform = flipTransforms[cam.flipMode];
       cam.flip.textContent = 'Flip: ' + flipModes[cam.flipMode];
