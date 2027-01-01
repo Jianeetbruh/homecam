@@ -99,8 +99,8 @@
       send({ type: 'torch', camId: cam.id, on: cam.torchOn });
     };
     cam.snap.onclick = () => captureSnapshot(cam.id);
-    const flipModes = ['normal', 'mirror', 'upside down', 'mirror+upside down'];
-    const flipTransforms = ['', 'scaleX(-1)', 'scaleY(-1)', 'rotate(180deg)'];
+    const flipModes = ['normal', 'mirror', 'upside down', 'mirror+upside down', 'rotate 90', 'rotate 270'];
+    const flipTransforms = ['', 'scaleX(-1)', 'scaleY(-1)', 'rotate(180deg)', 'rotate(90deg)', 'rotate(270deg)'];
     function applyFlip() {
       cam.video.style.transform = flipTransforms[cam.flipMode];
       cam.flip.textContent = 'Flip: ' + flipModes[cam.flipMode];
@@ -129,7 +129,7 @@
     cam.ptt.textContent = cam.held ? 'Talking...' : 'Hold to talk';
     cam.ptt.className = 'ptt' + (cam.held ? ' talking' : '');
     cam.torch.disabled = !cam.torchSupported;
-    cam.torch.textContent = cam.torchOn ? 'Flashlight ON' : 'Flashlight off';
+    cam.torch.textContent = !cam.torchSupported ? 'Flashlight n/a' : (cam.torchOn ? 'Flashlight ON' : 'Flashlight off');
     cam.torch.className = 'torch' + (cam.torchOn ? ' on' : '');
   }
 
