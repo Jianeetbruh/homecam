@@ -19,6 +19,7 @@
   <p id="warn"></p>
   <a id="c1" href="/cam?id=cam1">Camera 1<span>Android phone sending video</span></a>
   <a id="c2" href="/cam?id=cam2">Camera 2<span>Second Android phone</span></a>
+  <a id="c3" href="/cam?id=cam3">Camera 3<span>Third Android phone</span></a>
   <a id="v" href="/view">Modern viewer<span>Live video and two-way audio</span></a>
   <a href="/legacy">iPhone 4S viewer<span>Video only, works on iOS 9</span></a>
 </div>
@@ -36,6 +37,7 @@
     // Old iOS cannot use these pages anyway, so only modern devices follow the links.
     document.getElementById('c1').href = base + '/cam?id=cam1';
     document.getElementById('c2').href = base + '/cam?id=cam2';
+    document.getElementById('c3').href = base + '/cam?id=cam3';
     document.getElementById('v').href = base + '/view';
     var warn = document.getElementById('warn');
     warn.style.display = 'block';

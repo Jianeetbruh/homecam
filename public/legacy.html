@@ -11,7 +11,7 @@
   body { margin: 0; padding: 0; background: #000; color: #eee; font-family: Helvetica, Arial, sans-serif; -webkit-user-select: none; -webkit-touch-callout: none; }
   .bar { overflow: hidden; background: #111; }
   .bar div { float: left; box-sizing: border-box; height: 40px; line-height: 40px; text-align: center; font-size: 14px; border-right: 1px solid #000; background: #2a2a2a; cursor: pointer; }
-  .tabs div { width: 33.33%; }
+  .tabs div { width: 25%; }
   .modes { margin-top: 1px; }
   .modes div { width: 33.33%; height: 34px; line-height: 34px; font-size: 13px; }
   .bar div.on { background: #1f7a4d; }
@@ -26,7 +26,7 @@
 </head>
 <body>
 <div class="bar tabs">
-  <div id="t-cam1">Cam 1</div><div id="t-cam2">Cam 2</div><div id="t-both">Both</div>
+  <div id="t-cam1">Cam 1</div><div id="t-cam2">Cam 2</div><div id="t-cam3">Cam 3</div><div id="t-both">Both</div>
 </div>
 <div class="bar modes">
   <div id="m-mjpeg">Stream</div><div id="m-snap">Snapshot</div><div id="rate">3 FPS</div>
@@ -40,17 +40,21 @@
   <div class="head"><span class="dot" id="dot-cam2">offline</span><span id="name-cam2">cam2</span></div>
   <div class="frame" id="frame-cam2"></div>
 </div>
+<div class="cam" id="box-cam3">
+  <div class="head"><span class="dot" id="dot-cam3">offline</span><span id="name-cam3">cam3</span></div>
+  <div class="frame" id="frame-cam3"></div>
+</div>
 
 <script>
 /* ES5 only (iOS 9 Safari): no const/let, arrows, fetch or template strings. */
 (function () {
-  var IDS = ['cam1', 'cam2'];
+  var IDS = ['cam1', 'cam2', 'cam3'];
   var RATES = [1, 2, 3, 5, 8];
   var view = load('view') || 'cam1';
   var mode = load('mode') || 'mjpeg';
   var fps = parseInt(load('fps'), 10) || 3;
-  var live = { cam1: false, cam2: false };
-  var players = { cam1: null, cam2: null };
+  var live = { cam1: false, cam2: false, cam3: false };
+  var players = { cam1: null, cam2: null, cam3: null };
 
   function el(id) { return document.getElementById(id); }
   /* localStorage throws in iOS 9 private browsing. */
@@ -152,7 +156,7 @@
 
   function render() {
     var i, id;
-    var tabs = ['cam1', 'cam2', 'both'];
+    var tabs = ['cam1', 'cam2', 'cam3', 'both'];
     for (i = 0; i < tabs.length; i++) el('t-' + tabs[i]).className = view === tabs[i] ? 'on' : '';
     el('m-mjpeg').className = mode === 'mjpeg' ? 'on' : '';
     el('m-snap').className = mode === 'snap' ? 'on' : '';
@@ -167,6 +171,7 @@
   function tap(id, fn) { el(id).onclick = fn; }
   tap('t-cam1', function () { view = 'cam1'; save('view', view); render(); });
   tap('t-cam2', function () { view = 'cam2'; save('view', view); render(); });
+  tap('t-cam3', function () { view = 'cam3'; save('view', view); render(); });
   tap('t-both', function () { view = 'both'; save('view', view); render(); });
   tap('m-mjpeg', function () { mode = 'mjpeg'; save('mode', mode); render(); });
   tap('m-snap', function () { mode = 'snap'; save('mode', mode); render(); });

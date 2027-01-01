@@ -16,7 +16,7 @@ The server runs free on Render. Camera phones and viewers only open links.
 
 ## Every day
 
-- Camera phone (on home Wi-Fi): open `LINK/cam?id=cam1&pin=PIN` (second phone: `cam2`). Tap Start Camera.
+- Camera phone (on home Wi-Fi): open `LINK/cam?id=cam1&pin=PIN` (second phone: `cam2`, third: `cam3`). Tap Start Camera.
   Opening this page also wakes the server (wait up to 1 minute).
 - Family: open `LINK/view?pin=PIN`. Tap Sound on / Hold to talk.
 - Old iPhone: `LINK/legacy?pin=PIN` (video only).

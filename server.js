@@ -33,7 +33,7 @@ try {
   console.warn('ICE_SERVERS is not valid JSON, ignoring it.');
 }
 
-const CAM_IDS = ['cam1', 'cam2'];
+const CAM_IDS = ['cam1', 'cam2', 'cam3'];
 const STALE_MS = 10000;          // a frame older than this counts as "no video"
 const MAX_FRAME = 1024 * 1024;   // 1 MB per JPEG is far more than needed
 const PUBLIC = path.join(__dirname, 'public');
@@ -90,11 +90,14 @@ function pinPage(req) {
     .filter((k) => k !== 'pin' && typeof req.query[k] === 'string')
     .map((k) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(req.query[k])}">`)
     .join('');
+  const wrong = (typeof req.query.pin === 'string')
+    ? '<p style="color:#f88;margin:0 0 12px">Wrong PIN. Try again.</p>' : '';
   return `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Enter PIN</title></head>
 <body style="background:#111;color:#eee;font-family:Helvetica,Arial,sans-serif;text-align:center;padding:40px 16px">
 <form method="get" action="${escapeHtml(req.path)}">
+${wrong}
 <p>Enter PIN</p>${keep}
 <p><input type="password" name="pin" style="font-size:22px;padding:8px;width:160px;text-align:center"></p>
 <p><input type="submit" value="Unlock" style="font-size:18px;padding:8px 24px"></p>

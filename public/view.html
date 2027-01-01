@@ -86,6 +86,12 @@
     cam.openBtn.onclick = () => { cam.open = !cam.open; applyMic(cam); };
   }
 
+  function removeTile(camId) {
+    const el = document.getElementById(camId);
+    if (el) el.remove();
+    delete cams[camId];
+  }
+
   function renderButtons(cam) {
     cam.sound.textContent = cam.video.muted ? 'Sound off' : 'Sound on';
     cam.sound.className = 'sound' + (cam.video.muted ? '' : ' on');
@@ -203,27 +209,30 @@
     };
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
-      const cam = cams[msg.camId];
-      if (!cam) return;
       if (msg.type === 'camera-online') {
-        cam.title.textContent = msg.label + ' (' + cam.id + ')';
-        cam.state.textContent = 'connecting';
+        if (!cams[msg.camId]) buildTile(msg.camId);
+        const c = cams[msg.camId];
+        if (!c) return;
+        c.title.textContent = msg.label + ' (' + c.id + ')';
+        c.state.textContent = 'connecting';
       } else if (msg.type === 'camera-offline') {
-        setOffline(cam);
+        const c = cams[msg.camId];
+        if (c) { setOffline(c); removeTile(c.id); }
       } else if (msg.type === 'signal') {
+        const c = cams[msg.camId];
+        if (!c) return;
         // Handle messages strictly in order so candidates never overtake the offer.
-        cam.queue = cam.queue.then(() => onSignal(cam, msg.data)).catch((err) => console.error(err));
+        c.queue = c.queue.then(() => onSignal(c, msg.data)).catch((err) => console.error(err));
       }
     };
     ws.onclose = () => {
       Object.values(cams).forEach(setOffline);
+      Object.keys(cams).forEach(removeTile);
       status('Server connection lost. Retrying...');
       setTimeout(connect, 2000);
     };
   }
 
-  buildTile('cam1');
-  buildTile('cam2');
   fetch('/api/config').then((r) => r.json()).then((c) => { iceServers = c.iceServers; }).catch(() => {}).then(connect);
 }());
 </script>

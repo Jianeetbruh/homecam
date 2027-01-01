@@ -27,7 +27,7 @@
   <video id="preview" autoplay playsinline muted></video>
 
   <div class="row">
-    <label>Camera ID<select id="camId"><option value="cam1">cam1</option><option value="cam2">cam2</option></select></label>
+    <label>Camera ID<select id="camId"><option value="cam1">cam1</option><option value="cam2">cam2</option><option value="cam3">cam3</option></select></label>
     <label>Label<input id="label" maxlength="40" placeholder="Living Room"></label>
   </div>
   <button id="start" class="wide">Start Camera</button>
@@ -73,7 +73,8 @@
   const params = new URLSearchParams(location.search);
   const load = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } };
-  $('camId').value = params.get('id') === 'cam2' ? 'cam2' : 'cam1';
+  const cid = params.get('id');
+  $('camId').value = (cid === 'cam2' || cid === 'cam3') ? cid : 'cam1';
   const loadLabel = () => { $('label').value = load('label-' + $('camId').value) || ''; };
   loadLabel();
   if (load('fps')) $('fps').value = load('fps');
