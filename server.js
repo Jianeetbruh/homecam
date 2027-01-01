@@ -20,9 +20,12 @@ function loadEnv(file) {
 }
 loadEnv(path.join(__dirname, '.env'));
 
-const HTTP_PORT = Number(process.env.HTTP_PORT || 3000);
+const HTTP_PORT = Number(process.env.PORT || process.env.HTTP_PORT || 3000);
 const HTTPS_PORT = Number(process.env.HTTPS_PORT || 3443);
 const PIN = process.env.PIN || '';
+const CLOUD = !!process.env.PORT;   // hosting services set PORT and add HTTPS for us
+const CF_KEY = process.env.CF_TURN_KEY_ID || '';
+const CF_TOKEN = process.env.CF_TURN_API_TOKEN || '';
 let ICE_SERVERS = [];
 try {
   ICE_SERVERS = JSON.parse(process.env.ICE_SERVERS || '[]');
@@ -38,10 +41,11 @@ const PUBLIC = path.join(__dirname, 'public');
 // ---------- state ----------
 const cameras = {};
 for (const id of CAM_IDS) {
-  cameras[id] = { ws: null, label: id, frame: null, frameAt: 0, streams: new Set() };
+  cameras[id] = { ws: null, label: id, frame: null, frameAt: 0, streams: new Set(), snapAt: 0, sentWant: false };
 }
 const viewers = new Map();       // viewerId -> ws (WebRTC viewers)
 const snapClients = new Map();   // ip -> last snapshot request time
+let lastSnapAt = 0;
 let nextViewerId = 1;
 
 // ---------- auth ----------
@@ -68,7 +72,7 @@ function authorised(req, res, query) {
   if (f.until > Date.now()) return false;
   if (sameString(query.pin, PIN)) {
     fails.delete(ip);
-    res.setHeader('Set-Cookie', `homecam=${TOKEN}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`);
+    res.setHeader('Set-Cookie', `homecam=${TOKEN}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`);
     return true;
   }
   f.count += 1;
@@ -100,6 +104,7 @@ function pinPage(req) {
 // ---------- app ----------
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
 app.use((req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -113,8 +118,31 @@ app.get('/cam', page('cam.html'));
 app.get('/view', page('view.html'));
 app.get('/legacy', page('legacy.html'));
 
-app.get('/api/config', (req, res) => {
-  res.json({ iceServers: ICE_SERVERS, httpsPort: HTTPS_PORT, httpPort: HTTP_PORT });
+let cfCache = { at: 0, servers: [] };
+async function iceServers() {
+  if (!CF_KEY || !CF_TOKEN) return ICE_SERVERS;
+  if (Date.now() - cfCache.at < 6 * 3600 * 1000 && cfCache.servers.length) return cfCache.servers;
+  try {
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${CF_KEY}/credentials/generate-ice-servers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${CF_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: 86400 })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = (await r.json()).iceServers;
+    const list = (Array.isArray(data) ? data : [data]).map((s) => ({
+      ...s, urls: [].concat(s.urls).filter((u) => !/:53(\?|$)/.test(u))   // Chrome warns on port 53
+    }));
+    cfCache = { at: Date.now(), servers: list };
+    return list;
+  } catch (e) {
+    console.warn('Cloudflare TURN failed:', e.message);
+    return cfCache.servers.length ? cfCache.servers : ICE_SERVERS;
+  }
+}
+
+app.get('/api/config', async (req, res) => {
+  res.json({ iceServers: await iceServers(), httpsPort: HTTPS_PORT, httpPort: HTTP_PORT });
 });
 
 app.get('/api/status', (req, res) => {
@@ -128,7 +156,7 @@ app.get('/api/status', (req, res) => {
     out[id] = {
       online: !!c.ws,
       label: c.label,
-      hasVideo: !!c.frame && now - c.frameAt < STALE_MS,
+      hasVideo: !!c.ws,   // frames flow only on demand, so online means ready
       lastFrameAt: c.frameAt || null,
       frameAgeMs: c.frameAt ? now - c.frameAt : null
     };
@@ -140,12 +168,27 @@ app.get('/api/status', (req, res) => {
   });
 });
 
-app.get('/snap/:file', (req, res) => {
+// The camera only sends JPEGs while someone watches them (saves mobile data and bandwidth).
+function wantsFrames(c) {
+  return c.streams.size > 0 || Date.now() - c.snapAt < 15000;
+}
+function syncFrames(id) {
+  const c = cameras[id];
+  const want = wantsFrames(c);
+  if (c.ws && want !== c.sentWant) { c.sentWant = want; send(c.ws, { type: 'frames', on: want }); }
+}
+
+app.get('/snap/:file', async (req, res) => {
   const id = req.params.file.replace(/\.jpg$/, '');
   if (!CAM_IDS.includes(id)) return res.status(404).send('Unknown camera');
   const c = cameras[id];
   snapClients.set(req.socket.remoteAddress, Date.now());
-  if (!c.frame || Date.now() - c.frameAt > STALE_MS) return res.status(503).send('No video');
+  c.snapAt = Date.now();
+  syncFrames(id);
+  for (let i = 0; i < 15 && (!c.frame || Date.now() - c.frameAt > 3000); i++) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  if (!c.frame || Date.now() - c.frameAt > 3000) return res.status(503).send('No video');
   res.type('jpeg').send(c.frame);
 });
 
@@ -173,7 +216,8 @@ app.get('/stream/:camId', (req, res) => {
   res.write('--frame\r\n');
   if (c.frame && Date.now() - c.frameAt < STALE_MS) writePart(res, c.frame);
   c.streams.add(res);
-  res.on('close', () => c.streams.delete(res));
+  syncFrames(id);
+  res.on('close', () => { c.streams.delete(res); syncFrames(id); });
 });
 
 // ---------- WebSocket: signalling + frame relay ----------
@@ -210,7 +254,9 @@ function register(ws, msg) {
     c.label = String(msg.label || msg.camId).slice(0, 40);
     c.frame = null;
     c.frameAt = 0;
+    c.sentWant = false;
     send(ws, { type: 'registered', camId: msg.camId });
+    syncFrames(msg.camId);
     toViewers({ type: 'camera-online', camId: msg.camId, label: c.label });
     for (const viewerId of viewers.keys()) send(ws, { type: 'viewer-join', viewerId });
   }
@@ -262,6 +308,8 @@ wss.on('connection', (ws) => {
   ws.on('close', () => onClose(ws));
   ws.on('error', () => ws.terminate());
 });
+
+setInterval(() => CAM_IDS.forEach(syncFrames), 5000);
 
 setInterval(() => {
   for (const ws of wss.clients) {
@@ -332,6 +380,13 @@ async function certificate() {
 }
 
 async function start() {
+  if (CLOUD) {
+    // Behind the host's HTTPS: one plain HTTP port, no certificate needed.
+    const server = http.createServer(app);
+    server.on('upgrade', onUpgrade);
+    server.listen(HTTP_PORT, () => console.log(`HomeCam (cloud mode) on port ${HTTP_PORT}. PIN ${PIN ? 'ON' : 'OFF'}, TURN ${CF_KEY ? 'ON' : 'OFF'}`));
+    return;
+  }
   const httpServer = http.createServer(app);
   const httpsServer = https.createServer(await certificate(), app);
   for (const server of [httpServer, httpsServer]) {

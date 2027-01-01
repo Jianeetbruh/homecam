@@ -65,6 +65,7 @@
   let replaced = false;
   let frameTimer = null;
   let encoding = false;
+  let wantFrames = false;   // the server says when someone is watching on the old phone
   let wakeLock = null;
   let sidCounter = 0;
 
@@ -186,7 +187,7 @@
 
   // ----- path B: JPEG frames for the iPhone 4S -----
   function sendFrame() {
-    if (encoding || !ws || ws.readyState !== 1 || !preview.videoWidth) return;
+    if (!wantFrames || encoding || !ws || ws.readyState !== 1 || !preview.videoWidth) return;
     if (ws.bufferedAmount > 256 * 1024) return;   // slow Wi-Fi: drop, do not queue
     const max = $('res').value.split('x').map(Number);
     // Fit inside the chosen box, keeping the aspect ratio (portrait or landscape).
@@ -270,6 +271,7 @@
       if (msg.type === 'viewer-join') addPeer(msg.viewerId).catch((err) => console.error(err));
       else if (msg.type === 'viewer-leave') dropPeer(msg.viewerId);
       else if (msg.type === 'signal') onSignal(msg.from, msg.data).catch((err) => console.error(err));
+      else if (msg.type === 'frames') wantFrames = !!msg.on;
       else if (msg.type === 'replaced') {
         replaced = true;
         clearInterval(frameTimer);
@@ -277,6 +279,7 @@
       }
     };
     ws.onclose = () => {
+      wantFrames = false;
       Array.from(peers.keys()).forEach(dropPeer);
       if (replaced) return;
       updateStatus();

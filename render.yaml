@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: homecam
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: PIN
+        sync: false
+      - key: ICE_SERVERS
+        sync: false
