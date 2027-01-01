@@ -23,6 +23,7 @@
 <body>
 <div id="status">Connecting...</div>
 <div class="grid" id="grid"></div>
+<button id="backBtn" style="display:none;position:fixed;top:10px;left:10px;z-index:9999;padding:10px 14px;font-size:14px;background:#1d252d;color:#e8edf2;border:0;border-radius:6px;">Back to all cameras</button>
 
 <script>
 (function () {
@@ -53,7 +54,9 @@
       '<button class="ptt" disabled>Hold to talk</button>' +
       '<button class="open" disabled>Open mic off</button>' +
       '<button class="torch" disabled>Flashlight off</button>' +
-      '<button class="snap">Save photo</button></div>';
+      '<button class="snap">Save photo</button>' +
+      '<button class="flip">Flip: normal</button>' +
+      '<button class="fs">Fullscreen</button></div>';
     $('grid').appendChild(el);
 
     const cam = cams[camId] = {
@@ -61,7 +64,8 @@
       title: el.querySelector('b'), state: el.querySelector('span'), video: el.querySelector('video'),
       sound: el.querySelector('.sound'), ptt: el.querySelector('.ptt'), openBtn: el.querySelector('.open'),
       torch: el.querySelector('.torch'), snap: el.querySelector('.snap'),
-      torchSupported: false, torchOn: false,
+      flip: el.querySelector('.flip'), fs: el.querySelector('.fs'),
+      torchSupported: false, torchOn: false, flipMode: 0,
       retry: null, queue: Promise.resolve()
     };
     cam.title.textContent = camId;
@@ -95,6 +99,20 @@
       send({ type: 'torch', camId: cam.id, on: cam.torchOn });
     };
     cam.snap.onclick = () => captureSnapshot(cam.id);
+    const flipModes = ['normal', 'mirror', 'upside down', 'mirror+upside down'];
+    const flipTransforms = ['', 'scaleX(-1)', 'scaleY(-1)', 'rotate(180deg)'];
+    function applyFlip() {
+      cam.video.style.transform = flipTransforms[cam.flipMode];
+      cam.flip.textContent = 'Flip: ' + flipModes[cam.flipMode];
+    }
+    cam.flip.onclick = () => { cam.flipMode = (cam.flipMode + 1) % flipModes.length; applyFlip(); };
+    cam.fs.onclick = () => {
+      const v = cam.video;
+      if (v.requestFullscreen) v.requestFullscreen().catch(() => {});
+      else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
+      else if (v.msRequestFullscreen) v.msRequestFullscreen();
+    };
+    applyFlip();
   }
 
   function removeTile(camId) {
@@ -162,6 +180,9 @@
   function setOffline(cam) {
     closePeer(cam);
     cam.video.srcObject = null;
+    cam.video.style.transform = '';
+    cam.flipMode = 0;
+    if (cam.flip) cam.flip.textContent = 'Flip: normal';
     cam.state.textContent = 'offline';
     cam.held = false;
     cam.open = false;
@@ -273,6 +294,15 @@
       setTimeout(connect, 2000);
     };
   }
+
+  const backBtn = $('backBtn');
+  function updateBack() { backBtn.style.display = document.fullscreenElement ? 'block' : 'none'; }
+  document.addEventListener('fullscreenchange', updateBack);
+  document.addEventListener('webkitfullscreenchange', updateBack);
+  backBtn.onclick = () => {
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+  };
 
   fetch('/api/config').then((r) => r.json()).then((c) => { iceServers = c.iceServers; }).catch(() => {}).then(connect);
 }());
