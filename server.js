@@ -284,10 +284,15 @@ function onMessage(ws, data, isBinary) {
 
   if (ws.role === 'camera' && msg.type === 'signal') {
     send(viewers.get(String(msg.to)), { type: 'signal', camId: ws.camId, data: msg.data });
-  } else if (ws.role === 'viewer' && CAM_IDS.includes(msg.camId)) {
+  }
+  if (ws.role === 'camera' && msg.type === 'torch-state') {
+    toViewers({ type: 'torch-state', camId: ws.camId, supported: !!msg.supported, on: !!msg.on });
+  }
+  if (ws.role === 'viewer' && CAM_IDS.includes(msg.camId)) {
     const camWs = cameras[msg.camId].ws;
     if (msg.type === 'signal') send(camWs, { type: 'signal', from: ws.viewerId, data: msg.data });
     if (msg.type === 'restart') send(camWs, { type: 'viewer-join', viewerId: ws.viewerId });
+    if (msg.type === 'torch') send(camWs, { type: 'torch', on: !!msg.on });
   }
 }
 

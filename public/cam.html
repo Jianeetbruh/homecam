@@ -61,6 +61,7 @@
   let facing = 'environment';
   let micOn = true;
   let torchOn = false;
+  let torchSupported = false;
   let running = false;
   let replaced = false;
   let frameTimer = null;
@@ -163,20 +164,28 @@
     // Capabilities can appear a moment after the camera opens.
     setTimeout(() => {
       const caps = track && track.getCapabilities ? track.getCapabilities() : {};
-      $('torch').disabled = !caps.torch;
+      torchSupported = !!caps.torch;
+      $('torch').disabled = !torchSupported;
       $('torch').className = '';
+      reportTorch();
     }, 700);
   }
 
-  async function toggleTorch() {
+  function reportTorch() {
+    send({ type: 'torch-state', supported: torchSupported, on: torchOn });
+  }
+
+  async function setTorch(desired) {
     const track = stream.getVideoTracks()[0];
-    try {
-      await track.applyConstraints({ advanced: [{ torch: !torchOn }] });
-      torchOn = !torchOn;
-      $('torch').className = torchOn ? 'on' : '';
-    } catch (e) {
-      status('Flashlight not available: ' + e.message);
-    }
+    await track.applyConstraints({ advanced: [{ torch: desired }] });
+    torchOn = desired;
+    $('torch').className = torchOn ? 'on' : '';
+    reportTorch();
+  }
+
+  async function toggleTorch() {
+    try { await setTorch(!torchOn); }
+    catch (e) { status('Flashlight not available: ' + e.message); checkTorch(); }
   }
 
   function toggleMic() {
@@ -269,8 +278,9 @@
     };
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
-      if (msg.type === 'viewer-join') addPeer(msg.viewerId).catch((err) => console.error(err));
+      if (msg.type === 'viewer-join') { addPeer(msg.viewerId).catch((err) => console.error(err)); reportTorch(); }
       else if (msg.type === 'viewer-leave') dropPeer(msg.viewerId);
+      else if (msg.type === 'torch') { setTorch(!!msg.on).catch(() => { checkTorch(); }); }
       else if (msg.type === 'signal') onSignal(msg.from, msg.data).catch((err) => console.error(err));
       else if (msg.type === 'frames') wantFrames = !!msg.on;
       else if (msg.type === 'replaced') {

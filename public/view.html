@@ -51,13 +51,17 @@
       '<div class="buttons">' +
       '<button class="sound" disabled>Sound off</button>' +
       '<button class="ptt" disabled>Hold to talk</button>' +
-      '<button class="open" disabled>Open mic off</button></div>';
+      '<button class="open" disabled>Open mic off</button>' +
+      '<button class="torch" disabled>Flashlight off</button>' +
+      '<button class="snap">Save photo</button></div>';
     $('grid').appendChild(el);
 
     const cam = cams[camId] = {
       id: camId, pc: null, sid: null, pending: [], held: false, open: false,
       title: el.querySelector('b'), state: el.querySelector('span'), video: el.querySelector('video'),
       sound: el.querySelector('.sound'), ptt: el.querySelector('.ptt'), openBtn: el.querySelector('.open'),
+      torch: el.querySelector('.torch'), snap: el.querySelector('.snap'),
+      torchSupported: false, torchOn: false,
       retry: null, queue: Promise.resolve()
     };
     cam.title.textContent = camId;
@@ -84,6 +88,13 @@
     cam.ptt.addEventListener('lostpointercapture', release);
     cam.ptt.addEventListener('contextmenu', (e) => e.preventDefault());
     cam.openBtn.onclick = () => { cam.open = !cam.open; applyMic(cam); };
+    cam.torch.onclick = () => {
+      if (!cam.torchSupported) return;
+      cam.torchOn = !cam.torchOn;
+      renderButtons(cam);
+      send({ type: 'torch', camId: cam.id, on: cam.torchOn });
+    };
+    cam.snap.onclick = () => captureSnapshot(cam.id);
   }
 
   function removeTile(camId) {
@@ -99,6 +110,9 @@
     cam.openBtn.className = 'open' + (cam.open ? ' talking' : '');
     cam.ptt.textContent = cam.held ? 'Talking...' : 'Hold to talk';
     cam.ptt.className = 'ptt' + (cam.held ? ' talking' : '');
+    cam.torch.disabled = !cam.torchSupported;
+    cam.torch.textContent = cam.torchOn ? 'Flashlight ON' : 'Flashlight off';
+    cam.torch.className = 'torch' + (cam.torchOn ? ' on' : '');
   }
 
   // ----- microphone -----
@@ -152,6 +166,9 @@
     cam.held = false;
     cam.open = false;
     cam.sound.disabled = cam.ptt.disabled = cam.openBtn.disabled = true;
+    cam.torch.disabled = true;
+    cam.torchSupported = false;
+    cam.torchOn = false;
     renderButtons(cam);
   }
 
@@ -201,6 +218,24 @@
     }
   }
 
+  async function captureSnapshot(camId) {
+    try {
+      const res = await fetch('/snap/' + camId + '.jpg', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('No video');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = camId + '-' + Date.now() + '.jpg';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      status('Save photo failed: ' + e.message);
+    }
+  }
+
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     ws.onopen = () => {
@@ -218,6 +253,12 @@
       } else if (msg.type === 'camera-offline') {
         const c = cams[msg.camId];
         if (c) { setOffline(c); removeTile(c.id); }
+      } else if (msg.type === 'torch-state') {
+        const c = cams[msg.camId];
+        if (!c) return;
+        c.torchSupported = !!msg.supported;
+        c.torchOn = !!msg.on;
+        renderButtons(c);
       } else if (msg.type === 'signal') {
         const c = cams[msg.camId];
         if (!c) return;
