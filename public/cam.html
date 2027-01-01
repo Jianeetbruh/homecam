@@ -23,7 +23,10 @@
 </head>
 <body>
 <div class="wrap">
-  <div id="status">Not started</div>
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+    <button id="backBtn" style="padding:8px 12px;font-size:14px;background:#1d252d;color:#e8edf2;border:0;border-radius:6px;">←</button>
+    <div id="status" style="flex:1;">Not started</div>
+  </div>
   <video id="preview" autoplay playsinline muted></video>
 
   <div class="row">
@@ -31,6 +34,7 @@
     <label>Label<input id="label" maxlength="40" placeholder="Living Room"></label>
   </div>
   <button id="start" class="wide">Start Camera</button>
+  <button id="stop" disabled>Stop camera</button>
 
   <button id="flip" disabled>Switch camera</button>
   <button id="torch" disabled>Flashlight</button>
@@ -116,6 +120,8 @@
     running = true;
     replaced = false;
     $('start').textContent = 'Camera running';
+    $('start').disabled = true;
+    $('stop').disabled = false;
     $('camId').disabled = true;
     $('label').disabled = true;
     $('flip').disabled = false;
@@ -263,6 +269,30 @@
     }
   }
 
+  function stopCamera() {
+    running = false;
+    replaced = true;   // stop auto-reconnect
+    clearInterval(frameTimer);
+    frameTimer = null;
+    if (ws) { ws.onclose = null; try { ws.close(); } catch (e) {} ws = null; }
+    Array.from(peers.keys()).forEach(dropPeer);
+    peers.clear();
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    preview.srcObject = null;
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+    $('start').disabled = false;
+    $('start').textContent = 'Start Camera';
+    $('stop').disabled = true;
+    $('camId').disabled = false;
+    $('label').disabled = false;
+    $('flip').disabled = true;
+    $('torch').disabled = true;
+    torchSupported = false;
+    torchOn = false;
+    $('torch').className = '';
+    status('Stopped');
+  }
+
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
     ws.onopen = () => {
@@ -315,6 +345,8 @@
   });
   $('dim').onclick = () => { $('blackout').style.display = 'block'; };
   $('start').onclick = startCamera;
+  $('stop').onclick = stopCamera;
+  $('backBtn').onclick = () => { if (history.length > 1) history.back(); else location.href = '/'; };
   $('flip').onclick = () => flipCamera().catch((e) => status(e.message));
   $('torch').onclick = toggleTorch;
   $('camId').onchange = loadLabel;
