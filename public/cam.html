@@ -14,6 +14,7 @@
   button.wide { width: 100%; background: #1f7a4d; }
   button.on { background: #8a2f2f; }
   button:disabled { opacity: .4; }
+  button.talk { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   .row { overflow: hidden; }
   .row label { float: left; width: 49%; }
   .row label + label { float: right; }
@@ -38,6 +39,7 @@
 
   <button id="flip" disabled>Switch camera</button>
   <button id="torch" disabled>Flashlight</button>
+  <button id="talk" class="talk" disabled>Hold to talk</button>
   <button id="dim">Blackout screen</button>
 
   <div class="row">
@@ -64,6 +66,8 @@
   let facing = 'environment';
   let torchOn = false;
   let torchSupported = false;
+  let audioTrack = null;
+  let talking = false;
   let running = false;
   let replaced = false;
   let frameTimer = null;
@@ -115,6 +119,11 @@
       status('Could not start: ' + e.name + ' - ' + e.message);
       return;
     }
+    audioTrack = stream.getAudioTracks()[0] || null;
+    if (audioTrack) audioTrack.enabled = false;
+    talking = false;
+    renderTalk();
+    $('talk').disabled = !audioTrack;
     preview.srcObject = stream;
     preview.play().catch(() => {});
     running = true;
@@ -178,20 +187,46 @@
     send({ type: 'torch-state', supported: torchSupported, on: torchOn });
   }
 
+  async function applyTorch(track, desired) {
+    try {
+      await track.applyConstraints({ advanced: [{ torch: desired }] });
+    } catch (e1) {
+      await track.applyConstraints({ torch: desired });
+    }
+  }
+
   async function setTorch(desired) {
-    const track = stream.getVideoTracks()[0];
-    await track.applyConstraints({ advanced: [{ torch: desired }] });
+    const track = stream && stream.getVideoTracks()[0];
+    if (!track) throw new Error('camera not running');
+    let ok = false;
+    let lastErr = null;
+    const tries = desired ? 1 : 3;
+    for (let i = 0; i < tries && !ok; i++) {
+      try { await applyTorch(track, desired); ok = true; }
+      catch (e) { lastErr = e; }
+      if (!ok && !desired) await new Promise((r) => setTimeout(r, 150));
+    }
+    if (!ok) throw lastErr || new Error('torch failed');
     torchOn = desired;
     torchSupported = true;
     $('torch').className = torchOn ? 'on' : '';
     reportTorch();
   }
 
-
-
   async function toggleTorch() {
     try { await setTorch(!torchOn); }
     catch (e) { status('Flashlight not available: ' + e.message); torchOn = false; $('torch').className = ''; reportTorch(); }
+  }
+
+  function renderTalk() {
+    $('talk').textContent = talking ? 'Talking...' : 'Hold to talk';
+    $('talk').className = 'talk' + (talking ? ' on' : '');
+  }
+
+  function setTalking(on) {
+    talking = !!on && !!audioTrack;
+    if (audioTrack) audioTrack.enabled = talking;
+    renderTalk();
   }
 
   // ----- path B: JPEG frames for the iPhone 4S -----
@@ -277,6 +312,10 @@
     if (ws) { ws.onclose = null; try { ws.close(); } catch (e) {} ws = null; }
     Array.from(peers.keys()).forEach(dropPeer);
     peers.clear();
+    if (audioTrack) { audioTrack.enabled = false; audioTrack = null; }
+    talking = false;
+    renderTalk();
+    $('talk').disabled = true;
     if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
     preview.srcObject = null;
     if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
@@ -349,6 +388,19 @@
   $('backBtn').onclick = () => { if (history.length > 1) history.back(); else location.href = '/'; };
   $('flip').onclick = () => flipCamera().catch((e) => status(e.message));
   $('torch').onclick = toggleTorch;
+  const talkBtn = $('talk');
+  const talkPress = (e) => {
+    e.preventDefault();
+    if (!audioTrack) return;
+    if (talkBtn.setPointerCapture && e.pointerId !== undefined) talkBtn.setPointerCapture(e.pointerId);
+    setTalking(true);
+  };
+  const talkRelease = () => { if (talking) setTalking(false); };
+  talkBtn.addEventListener('pointerdown', talkPress);
+  talkBtn.addEventListener('pointerup', talkRelease);
+  talkBtn.addEventListener('pointercancel', talkRelease);
+  talkBtn.addEventListener('lostpointercapture', talkRelease);
+  talkBtn.addEventListener('contextmenu', (e) => e.preventDefault());
   $('camId').onchange = loadLabel;
   $('fps').onchange = () => { save('fps', $('fps').value); if (running && !replaced) startFrames(); };
   $('res').onchange = () => { save('res', $('res').value); };
